@@ -8,6 +8,28 @@ APP.maintenance = (function($) {
         registerEventHandler();
         setRebootStatus("Camera is online.");
         getFwStatus();
+        getWdLog();
+    }
+
+    function getWdLog() {
+        $('#button-wdlog').attr("disabled", true);
+        $.ajax({
+            type: "GET",
+            url: 'cgi-bin/wd_log.sh',
+            dataType: "text",
+            cache: false,
+            error: function(response) {
+                $('#wd-log').val("Error reading the watchdog log");
+            },
+            success: function(text) {
+                var box = $('#wd-log');
+                box.val(text);
+                box.scrollTop(box[0].scrollHeight);
+            },
+            complete: function() {
+                $('#button-wdlog').attr("disabled", false);
+            }
+        });
     }
 
     function registerEventHandler() {
@@ -23,11 +45,84 @@ APP.maintenance = (function($) {
         $(document).on("click", '#button-reset', function(e) {
             resetCamera();
         });
-        $(document).on("click", '#button-upgrade', function(e) {
-            upgradeFirmware();
+        $(document).on("click", '#button-wdlog', function(e) {
+            getWdLog();
+        });
+        $(document).on("click", '#button-fw-upload', function(e) {
+            uploadFirmware();
         });
         $(document).on("click", '#button-umount', function(e) {
             umountSD();
+        });
+    }
+
+    // unifi-lite: upload a firmware file over Wi-Fi. The file is sent as the
+    // raw request body; fw_upload.sh checks it and stores it on the SD card,
+    // then fw_upgrade.sh installs it like a file copied to the SD card.
+    function uploadFirmware() {
+        var file = document.getElementById('fw-upload-file').files[0];
+        if (!file) {
+            alert("Choose a firmware file first.");
+            return;
+        }
+        if (!/\.tgz$/i.test(file.name)) {
+            alert("The firmware file must be a .tgz file.");
+            return;
+        }
+        if (!confirm("Upload " + file.name + ", install it and reboot the camera?")) {
+            return;
+        }
+
+        $('#button-fw-upload').attr("disabled", true);
+        $('#button-upgrade').attr("disabled", true);
+        setFwStatus("Uploading " + file.name + "...");
+
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', 'cgi-bin/fw_upload.sh', true);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.upload.onprogress = function(e) {
+            if (e.lengthComputable) {
+                var pct = Math.round(e.loaded * 100 / e.total);
+                $('#fw-upload-bar').css('width', pct + '%');
+                setFwStatus("Uploading " + file.name + ": " + pct + " %");
+            }
+        };
+        xhr.onload = function() {
+            var res = null;
+            try {
+                res = JSON.parse(xhr.responseText);
+            } catch (err) {
+            }
+            if (xhr.status == 200 && res && res.error == "false") {
+                setFwStatus(res.message + " Installing...");
+                upgradeFirmwareNow();
+            } else {
+                setFwStatus("Upload failed: " + (res ? res.message : ("HTTP " + xhr.status)));
+                $('#fw-upload-bar').css('width', '0');
+                $('#button-fw-upload').attr("disabled", false);
+            }
+        };
+        xhr.onerror = function() {
+            setFwStatus("Upload failed: connection error.");
+            $('#fw-upload-bar').css('width', '0');
+            $('#button-fw-upload').attr("disabled", false);
+        };
+        xhr.send(file);
+    }
+
+    function upgradeFirmwareNow() {
+        $.ajax({
+            type: "GET",
+            url: 'cgi-bin/fw_upgrade.sh?get=upgrade',
+            error: function(response) {
+                console.log('error', response);
+                setFwStatus("Install failed to start.");
+                $('#button-fw-upload').attr("disabled", false);
+            },
+            success: function(response) {
+                setFwStatus(response);
+                waitForUpgrade();
+            }
         });
     }
 
@@ -136,25 +231,6 @@ APP.maintenance = (function($) {
         }
     }
 
-    function upgradeFirmware() {
-        $('#button-upgrade').attr("disabled", true);
-        setFwStatus("Firmware download in progress.");
-        $.ajax({
-            type: "GET",
-            url: 'cgi-bin/fw_upgrade.sh?get=upgrade',
-            error: function(response) {
-                console.log('error', response);
-            },
-            success: function(response) {
-                setFwStatus(response);
-                waitForUpgrade();
-            },
-            complete: function () {
-                $('#button-upgrade').attr("disabled", false);
-            }
-        });
-    }
-
     function waitForUpgrade() {
         setInterval(function() {
             $.ajax({
@@ -195,14 +271,7 @@ APP.maintenance = (function($) {
                 setFwStatus("Error getting fw info");
             },
             success: function(data) {
-                if (data.local_fw) {
-                    setFwStatus("Installed: " + data.fw_version + " - Available: local SD");
-                } else {
-                    setFwStatus("Installed: " + data.fw_version + " - Available: " + data.latest_fw);
-                }
-                if ((data.fw_version == data.latest_fw) && (!data.local_fw)) {
-                    $('#button-upgrade').attr("disabled", true);
-                }
+                setFwStatus("Installed firmware: " + data.fw_version);
             }
         });
     }

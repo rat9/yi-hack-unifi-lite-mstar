@@ -87,3 +87,14 @@ validateKey()
             return 0;;
     esac
 }
+
+# Only the configuration files the web UI actually manages.
+validateConfType()
+{
+    case $1 in
+        system|camera )
+            return 0;;
+        *)
+            return 1;;
+    esac
+}

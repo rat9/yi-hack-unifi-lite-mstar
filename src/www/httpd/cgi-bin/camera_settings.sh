@@ -13,6 +13,18 @@ if ! $(validateQueryString $QUERY_STRING); then
     exit
 fi
 
+# unifi-lite: mqttv4 used to save these settings to camera.conf after the
+# camera confirmed them. mqttv4 is removed, so save them here directly.
+save_camera_conf()
+{
+    KEY=$(echo "$1" | tr 'a-z' 'A-Z')
+    if grep -q "^$KEY=" $YI_HACK_PREFIX/etc/camera.conf; then
+        sed -i "s/^$KEY=.*/$KEY=$2/" $YI_HACK_PREFIX/etc/camera.conf
+    else
+        echo "$KEY=$2" >> $YI_HACK_PREFIX/etc/camera.conf
+    fi
+}
+
 CONF_LAST="CONF_LAST"
 
 for I in 1 2 3 4 5 6 7 8 9 10
@@ -58,22 +70,8 @@ do
         if [ "$VAL" == "low" ] || [ "$VAL" == "medium" ] || [ "$VAL" == "high" ]; then
             ipc_cmd -s $VAL
         fi
-    elif [ "$CONF" == "baby_crying_detect" ] ; then
-        if [ "$VAL" == "no" ] ; then
-            ipc_cmd -B off
-        else
-            ipc_cmd -B on
-        fi
-    elif [ "$CONF" == "sound_detection" ] ; then
-        if [ "$VAL" == "no" ] ; then
-            ipc_cmd -b off
-        else
-            ipc_cmd -b on
-        fi
-    elif [ "$CONF" == "sound_sensitivity" ] ; then
-        if [ "$VAL" == "30" ] || [ "$VAL" == "35" ] || [ "$VAL" == "40" ] || [ "$VAL" == "45" ] || [ "$VAL" == "50" ] || [ "$VAL" == "60" ] || [ "$VAL" == "70" ] || [ "$VAL" == "80" ] || [ "$VAL" == "90" ] ; then
-            ipc_cmd -n $VAL
-        fi
+    # unifi-lite: AI (needs a Yi plan), face, sound detection, motion tracking
+    # and cruise (PTZ) are removed; motion detection is always on
     elif [ "$CONF" == "led" ] ; then
         if [ "$VAL" == "no" ] ; then
             ipc_cmd -l off
@@ -92,19 +90,20 @@ do
         else
             ipc_cmd -r on
         fi
-    elif [ "$CONF" == "cruise" ] ; then
-        if [ "$VAL" == "no" ]; then
-            ipc_cmd -C off
-        elif [ "$VAL" == "presets" ]; then
-            ipc_cmd -C on
-            sleep 0.5
-            ipc_cmd -C presets
-        elif [ "$VAL" == "360" ]; then
-            ipc_cmd -C on
-            sleep 0.5
-            ipc_cmd -C 360
-        fi
     fi
+
+    case "$CONF" in
+        switch_on|save_video_on_motion|led|ir|rotate)
+            if [ "$VAL" == "yes" ] || [ "$VAL" == "no" ]; then
+                save_camera_conf $CONF $VAL
+            fi
+            ;;
+        sensitivity)
+            if [ "$VAL" == "low" ] || [ "$VAL" == "medium" ] || [ "$VAL" == "high" ]; then
+                save_camera_conf $CONF $VAL
+            fi
+            ;;
+    esac
     sleep 0.5
 done
 

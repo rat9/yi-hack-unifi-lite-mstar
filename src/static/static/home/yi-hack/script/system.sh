@@ -50,8 +50,8 @@ rm -f /tmp/sd/hack_debug.log
 
 log "Starting system.sh"
 
-export PATH=$PATH:/home/base/tools:/home/yi-hack/bin:/home/yi-hack/sbin:/tmp/sd/yi-hack/bin:/tmp/sd/yi-hack/sbin
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/home/lib:/home/yi-hack/lib:/tmp/sd/yi-hack/lib
+export PATH=$PATH:/home/base/tools:/home/yi-hack/bin:/home/yi-hack/sbin
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/home/lib:/home/yi-hack/lib
 
 ulimit -s 1024
 
@@ -79,39 +79,52 @@ fi
 
 touch /tmp/httpd.conf
 
-# Restore configuration after a firmware upgrade
+# First boot after the bootloader wrote a new firmware
 if [ -f $YI_HACK_PREFIX/.fw_upgrade_in_progress ]; then
-    for f in `ls /tmp/sd/.fw_upgrade/*.conf`; do
-        fb="${f##*/}"
-        if [ "$fb" == "proxychains.conf" ]; then
-            cat /tmp/sd/.fw_upgrade/$fb > $YI_HACK_PREFIX/etc/$fb
-        else
-            cp -f /tmp/sd/.fw_upgrade/$fb $YI_HACK_PREFIX/etc/
-        fi
-    done
-    chmod 0644 $YI_HACK_PREFIX/etc/*.conf
-    if [ -f /tmp/sd/.fw_upgrade/hostname ]; then
-        cp -f /tmp/sd/.fw_upgrade/hostname $YI_HACK_PREFIX/etc/
-        chmod 0644 $YI_HACK_PREFIX/etc/hostname
+    # Restore the settings saved by the Maintenance page
+    if [ -d /tmp/sd/.fw_upgrade ]; then
+        for F in system.conf camera.conf hostname TZ passwd; do
+            [ -f /tmp/sd/.fw_upgrade/$F ] || continue
+            cp -f /tmp/sd/.fw_upgrade/$F $YI_HACK_PREFIX/etc/$F && chmod 0644 $YI_HACK_PREFIX/etc/$F
+        done
     fi
-    if [ -f /tmp/sd/.fw_upgrade/TZ ]; then
-        cp -f /tmp/sd/.fw_upgrade/TZ $YI_HACK_PREFIX/etc/
-        chmod 0644 $YI_HACK_PREFIX/etc/TZ
+    # unifi-lite: move the firmware files out of the root of the SD card. The
+    # bootloader installs what it finds there: left in place they could be
+    # written again (and the settings lost) at a later start.
+    if grep -q " /tmp/sd " /proc/mounts; then
+        mkdir -p /tmp/sd/unifi-lite/installed
+        for F in sys_$MODEL_SUFFIX home_$MODEL_SUFFIX unifi-lite_$MODEL_SUFFIX.txt; do
+            [ -f /tmp/sd/$F ] && mv -f /tmp/sd/$F /tmp/sd/unifi-lite/installed/$F
+        done
     fi
-    if [ -f /tmp/sd/.fw_upgrade/passwd ]; then
-        cp -f /tmp/sd/.fw_upgrade/passwd $YI_HACK_PREFIX/etc/
-        chmod 0644 $YI_HACK_PREFIX/etc/passwd
-    fi
-    rm $YI_HACK_PREFIX/.fw_upgrade_in_progress
+    sync
+    rm -f $YI_HACK_PREFIX/.fw_upgrade_in_progress
+    sync
+    rm -rf /tmp/sd/.fw_upgrade
 fi
 
 $YI_HACK_PREFIX/script/check_conf.sh
 
-hostname -F $YI_HACK_PREFIX/etc/hostname
+# unifi-lite: work on a copy of /etc in memory. Without nsswitch.conf the
+# camera asks the DNS server first and never looks in /etc/hosts, so the list
+# of blocked cloud hosts below would have no effect.
+log "Make /etc writable"
+mkdir -p /tmp/etc
+cp -a /etc/. /tmp/etc/
+echo "hosts: files dns" > /tmp/etc/nsswitch.conf
+mount --bind /tmp/etc /etc
 
-if [ -f $YI_HACK_PREFIX/etc/TZ ]; then
-    TZ_TMP=`cat $YI_HACK_PREFIX/etc/TZ`
+# unifi-lite: create a name from the MAC if missing, so that two cameras do
+# not show up with the same name in DHCP and ONVIF discovery
+if [ ! -s $YI_HACK_PREFIX/etc/hostname ]; then
+    MAC=$(cat /sys/class/net/wlan0/address 2>/dev/null | cut -d ':' -f 5,6 | sed 's/://g')
+    if [ "$MAC" != "" ]; then
+        echo "yi-$MAC" > $YI_HACK_PREFIX/etc/hostname
+    else
+        echo "yi-hack" > $YI_HACK_PREFIX/etc/hostname
+    fi
 fi
+hostname -F $YI_HACK_PREFIX/etc/hostname
 
 if [[ x$(get_config USERNAME) != "x" ]] ; then
     log "Setting username and password"
@@ -145,44 +158,13 @@ case $(get_config HTTPD_PORT) in
 esac
 
 log "Starting yi processes" 1
-if [[ $(get_config DISABLE_CLOUD) == "no" ]] ; then
+# unifi-lite: the Yi cloud is always off. Cloud hosts are pointed at
+# 127.0.0.1, cloud IPs are blocked, and the stock cloud uploaders
+# (p2p_tnp, oss, watch_process) and SD recording (mp4record) never start.
+# "cloud" itself must still run: it feeds the video buffer and motion
+# detection, and talks only to the local fake cloudAPI.
     (
-        if [ $(get_config RTSP_AUDIO) != "no" ]; then
-            touch /tmp/audio_fifo.requested
-            touch /tmp/audio_fifo_mono_8khz.requested
-        fi
-        if [ $(get_config SPEAKER_AUDIO) != "no" ]; then
-            touch /tmp/audio_in_fifo.requested
-        fi
-        cd /home/app
-        killall dispatch
-        LD_PRELOAD=/home/yi-hack/lib/ipc_multiplex.so ./dispatch &
-        sleep 3
-        if [ $(get_config TIME_OSD) == "yes" ]; then
-            # Enable time osd
-            set_tz_offset -c osd -o on
-        fi
-        LD_LIBRARY_PATH="/home/yi-hack/lib:/lib:/home/lib:/home/ms:/home/app/locallib" ./rmm &
-        sleep 4
-        dd if=/tmp/audio_fifo of=/dev/null bs=1 count=8192
-        if [[ $(get_config TIME_OSD) == "yes" ]] ; then
-            (sleep 30; export TZP=`TZ=$TZ_TMP date +%z`; export TZP=${TZP:0:3}:${TZP:3:2}; export TZ=GMT$TZP; ./mp4record) &
-        else
-            ./mp4record &
-        fi
-        ./cloud &
-        ./p2p_tnp &
-        ./oss &
-        if [ -f ./oss_fast ]; then
-            ./oss_fast &
-        fi
-        if [ -f ./oss_lapse ]; then
-            ./oss_lapse &
-        fi
-        (sleep 30; ./watch_process) &
-    )
-else
-    (
+        echo "127.0.0.1    localhost" >> /etc/hosts
         while read -r line
         do
             echo "127.0.0.1    $line" >> /etc/hosts
@@ -193,36 +175,36 @@ else
             route add -host $line reject
         done < $YI_HACK_PREFIX/script/blacklist/ip
 
-        if [ $(get_config RTSP_AUDIO) != "no" ]; then
-            touch /tmp/audio_fifo.requested
-            touch /tmp/audio_fifo_mono_8khz.requested
-        fi
-        if [ $(get_config SPEAKER_AUDIO) != "no" ]; then
-            touch /tmp/audio_in_fifo.requested
-        fi
         cd /home/app
         killall dispatch
         LD_PRELOAD=/home/yi-hack/lib/ipc_multiplex.so ./dispatch &
         sleep 3
-        if [ $(get_config TIME_OSD) == "yes" ]; then
-            # Enable time osd
-            set_tz_offset -c osd -o on
-        fi
+        # Enable time osd
+        set_tz_offset -c osd -o on
         LD_LIBRARY_PATH="/home/yi-hack/lib:/lib:/home/lib:/home/ms:/home/app/locallib" ./rmm &
         sleep 4
-        dd if=/tmp/audio_fifo of=/dev/null bs=1 count=8192
+        # Empty the start of the audio fifo. unifi-lite: give up after 10 s,
+        # or the rest of the hack would never start if no audio comes.
+        dd if=/tmp/audio_fifo of=/dev/null bs=1 count=8192 &
+        DD_PID=$!
+        N=0
+        while kill -0 $DD_PID 2> /dev/null && [ $N -lt 10 ]; do
+            sleep 1
+            N=$(($N+1))
+        done
+        kill $DD_PID 2> /dev/null
         # Trick to start circular buffer filling
         start_buffer
-        if [[ $(get_config REC_WITHOUT_CLOUD) == "yes" ]] ; then
-            if [[ $(get_config TIME_OSD) == "yes" ]] ; then
-                (sleep 30; export TZP=`TZ=$TZ_TMP date +%z`; export TZP=${TZP:0:3}:${TZP:3:2}; export TZ=GMT$TZP; ./mp4record) &
-            else
-                ./mp4record &
-            fi
-        fi
         ./cloud &
+
+        # unifi-lite: sound and baby crying detection are switched off in the
+        # camera itself every boot - it keeps its own copy of these settings,
+        # possibly set long ago with the Yi app.
+        ipc_cmd -b off
+        sleep 0.1
+        ipc_cmd -B off
+        sleep 0.1
     )
-fi
 
 log "Yi processes started successfully" 1
 
@@ -235,31 +217,27 @@ if [[ $(get_config HTTPD) == "yes" ]] ; then
     httpd -p $HTTPD_PORT -h $YI_HACK_PREFIX/www/ -c /tmp/httpd.conf
 fi
 
-if [[ $(get_config TELNETD) == "yes" ]] ; then
-    telnetd
-fi
-
-if [[ $(get_config FTPD) == "yes" ]] ; then
-    log "Starting ftp"
-    $START_STOP_SCRIPT ftpd start
-fi
-
 if [[ $(get_config SSHD) == "yes" ]] ; then
     log "Starting sshd"
     dropbear -R
 fi
 
 if [[ $(get_config NTPD) == "yes" ]] ; then
+    # unifi-lite: set the clock once, BEFORE the RTSP server starts, so the
+    # video timestamps don't jump when NTP corrects the clock mid-stream.
+    # Give up after 20 s (no network yet) and let the background ntpd fix it.
+    NTP_SERVER=$(get_config NTP_SERVER)
+    log "Setting clock from $NTP_SERVER"
+    ntpd -n -q -p $NTP_SERVER > /dev/null 2>&1 &
+    NTP_PID=$!
+    N=0
+    while kill -0 $NTP_PID 2> /dev/null && [ $N -lt 20 ]; do
+        sleep 1
+        N=$(($N+1))
+    done
+    kill $NTP_PID > /dev/null 2>&1
     log "Starting ntp"
-    # Wait until all the other processes have been initialized
-    sleep 5 && ntpd -p $(get_config NTP_SERVER) &
-fi
-
-log "Starting mqtt services"
-$START_STOP_SCRIPT mqtt start
-if [[ $(get_config MQTT) == "yes" ]] ; then
-    $START_STOP_SCRIPT mqtt-config start
-    $YI_HACK_PREFIX/script/conf2mqtt.sh &
+    ntpd -p $NTP_SERVER &
 fi
 
 sleep 5
@@ -298,96 +276,19 @@ if [[ $(get_config ONVIF) == "yes" ]] ; then
     fi
 fi
 
-if [[ $(get_config HTTPD) == "yes" ]] ; then
-    mkdir -p /tmp/mdns.d
-    echo -e "type _http._tcp\nport $HTTPD_PORT\n" > /tmp/mdns.d/http.service
-fi
-if [[ $(get_config SSHD) == "yes" ]] ; then
-    mkdir -p /tmp/mdns.d
-    echo -e "type _ssh._tcp\nport 22\n" > /tmp/mdns.d/ssh.service
-fi
-if [[ $(get_config MDNSD) == "yes" ]] ; then
-    MAC_ADDR=$(ifconfig wlan0 | awk '/HWaddr/{print substr($5,1)}')
-    mkdir -p /tmp/mdns.d
-    echo -e "type _yi-hack._tcp\nport $HTTPD_PORT\ntxt mac=$MAC_ADDR\n" > /tmp/mdns.d/yi-hack.service
-    /home/yi-hack/sbin/mdnsd /tmp/mdns.d
-fi
-
-if [[ $(get_config TIME_OSD) == "yes" ]] ; then
-    $YI_HACK_PREFIX/script/update_osd_tz.sh
-fi
+# unifi-lite: time OSD is always on (UniFi Protect recordings show the camera time)
+$YI_HACK_PREFIX/script/update_osd_tz.sh
 
 log "Starting crontab"
-# Add crontab
-CRONTAB=$(get_config CRONTAB)
+# unifi-lite: no user crontab; only our own jobs (hourly OSD timezone update
+# for daylight saving changes, SD cleanup)
 FREE_SPACE=$(get_config FREE_SPACE)
 mkdir -p /var/spool/cron/crontabs/
-if [ ! -z "$CRONTAB" ]; then
-    echo -e "$CRONTAB" > /var/spool/cron/crontabs/root
-fi
-if [[ $(get_config TIME_OSD) == "yes" ]] ; then
-    echo "1 * * * * /home/yi-hack/script/update_osd_tz.sh" >> /var/spool/cron/crontabs/root
-fi
-if [[ $(get_config SNAPSHOT) == "yes" ]] && [[ $(get_config SNAPSHOT_VIDEO) == "yes" ]] ; then
-    echo "* * * * * /home/yi-hack/script/thumb.sh cron" >> /var/spool/cron/crontabs/root
-fi
+echo "1 * * * * $YI_HACK_PREFIX/script/update_osd_tz.sh" > /var/spool/cron/crontabs/root
 if [ "$FREE_SPACE" != "0" ]; then
-    echo "0 * * * * sleep 20; /home/yi-hack/script/clean_records.sh $FREE_SPACE" >> /var/spool/cron/crontabs/root
-fi
-if [[ $(get_config FTP_UPLOAD) == "yes" ]] ; then
-    echo "* * * * * sleep 40; /home/yi-hack/script/ftppush.sh cron" >> /var/spool/cron/crontabs/root
-fi
-if [[ $(get_config TIMELAPSE) == "yes" ]] ; then
-    DT=$(get_config TIMELAPSE_DT)
-    OFF=""
-    CRDT=""
-    if [ "$DT" == "1" ]; then
-        CRDT="* * * * *"
-    elif [ "$DT" == "2" ] || [ "$DT" == "3" ] || [ "$DT" == "4" ] || [ "$DT" == "5" ] || [ "$DT" == "6" ] || [ "$DT" == "10" ] || [ "$DT" == "15" ] || [ "$DT" == "20" ] || [ "$DT" == "30" ]; then
-        CRDT="*/$DT * * * *"
-    elif [ "$DT" == "60" ]; then
-        CRDT="0 * * * *"
-    elif [ "$DT" == "120" ] || [ "$DT" == "180" ] || [ "$DT" == "240" ] || [ "$DT" == "360" ]; then
-        DTF=$(($DT/60))
-        CRDT="* */$DTF * * *"
-    elif [ "$DT" == "1440" ]; then
-        CRDT="0 0 * * *"
-    elif [ "${DT:0:4}" == "1440" ]; then
-        if [ "${DT:4:1}" == "+" ]; then
-            OFF="${DT:5:10}"
-            if [ ! -z $OFF ]; then
-                case $OFF in
-                    ''|*[!0-9]* )
-                        OFF_OK=0;;
-                    * )
-                        OFF_OK=1;;
-                esac
-                if [ "$OFF_OK" == "1" ] && [ $OFF -le 1440 ]; then
-                    OFF_H=$(($OFF/60))
-                    OFF_M=$(($OFF%60))
-                    CRDT="$OFF_M $OFF_H * * *"
-                fi
-            fi
-        fi
-    fi
-    if [[ $(get_config TIMELAPSE_FTP) == "yes" ]] ; then
-        echo "$CRDT sleep 30; /home/yi-hack/script/time_lapse.sh yes" >> /var/spool/cron/crontabs/root
-    else
-        if [ ! -z "$CRDT" ]; then
-            echo "$CRDT sleep 30; /home/yi-hack/script/time_lapse.sh no" >> /var/spool/cron/crontabs/root
-        fi
-        VDT=$(get_config TIMELAPSE_VDT)
-        if [ ! -z "$VDT" ]; then
-            echo "$(get_config TIMELAPSE_VDT) /home/yi-hack/script/create_avi.sh /tmp/sd/record/timelapse 1920x1080 5" >> /var/spool/cron/crontabs/root
-        fi
-    fi
+    echo "0 * * * * sleep 20; $YI_HACK_PREFIX/script/clean_records.sh $FREE_SPACE" >> /var/spool/cron/crontabs/root
 fi
 /usr/sbin/crond -c /var/spool/cron/crontabs/
-
-# Add MQTT Advertise
-if [ -f "$YI_HACK_PREFIX/script/mqtt_advertise/startup.sh" ]; then
-    $YI_HACK_PREFIX/script/mqtt_advertise/startup.sh
-fi
 
 unset TZ
 

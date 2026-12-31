@@ -6,17 +6,9 @@ killall wsd_simple_server
 killall onvif_simple_server
 killall wd.sh
 killall rRTSPServer
-killall rtsp_server_yi
 killall h264grabber_l
 killall h264grabber_h
 killall h264grabber
-killall mqtt-config
-killall mqttv4
-killall ipc_multiplexer
-killall proxychains4
-killall tcpsvd
-killall pure-ftpd
-killall mp4record
 sleep 1
 umount /tmp/sd
 sleep 1

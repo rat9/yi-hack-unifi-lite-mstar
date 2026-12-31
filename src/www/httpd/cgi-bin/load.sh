@@ -66,7 +66,8 @@ RES=$?
 # Verify result of 7za command and copy files to destination
 if [ $RES -eq 0 ]; then
     if [ \( -f "system.conf" \) -a \( -f "camera.conf" \) ]; then
-        mv -f *.conf /home/yi-hack/etc/
+        # unifi-lite: only our own two files
+        mv -f system.conf camera.conf /home/yi-hack/etc/
         chmod 0644 /home/yi-hack/etc/*.conf
         if [ -f TZ ]; then
             mv -f TZ /home/yi-hack/etc/
@@ -134,5 +135,5 @@ fi
 if [[ $(get_config ROTATE) == "no" ]] ; then
     ipc_cmd -r off
 else
-    ipc_cmd -r o
+    ipc_cmd -r on
 fi

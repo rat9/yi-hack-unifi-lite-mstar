@@ -22,35 +22,23 @@ if ! $(validateQueryString $QUERY_STRING); then
     exit
 fi
 
+CONF_TYPE="$(get_conf_type)"
+
+if ! $(validateConfType $CONF_TYPE); then
+    printf "Content-type: application/json\r\n\r\n"
+    printf "{\n"
+    printf "\"%s\":\"%s\"\\n" "error" "true"
+    printf "}"
+    exit
+fi
+
 printf "Content-type: application/json\r\n\r\n"
 
-CONF_TYPE="$(get_conf_type)"
-CONF_FILE=""
-
-if [ "$CONF_TYPE" == "mqtt" ] ; then
-    CONF_FILE="$YI_HACK_PREFIX/etc/mqttv4.conf"
-else
-    CONF_FILE="$YI_HACK_PREFIX/etc/$CONF_TYPE.conf"
-fi
+CONF_FILE="$YI_HACK_PREFIX/etc/$CONF_TYPE.conf"
 
 printf "{\n"
 
-PROXY_LIST="0"
-PROXYCHAINS_SERVERS=
-if [ "$CONF_TYPE" == "proxychains" ] ; then
-    while IFS= read -r LINE ; do
-        if [ "$PROXY_LIST" == "1" ] ; then
-            PROXYCHAINS_SERVERS=${PROXYCHAINS_SERVERS}${LINE}";"
-        fi
-        if [ "$LINE" == "[ProxyList]" ] ; then
-            PROXY_LIST="1"
-        fi
-    done < "$CONF_FILE"
-    PROXYCHAINS_SERVERS=${PROXYCHAINS_SERVERS::-1}
-    echo -e \"PROXYCHAINS_SERVERS\":\"$PROXYCHAINS_SERVERS\",
-else
-    sed '/^#/d; /^$/d; s/\\/\\\\/g; s/\"/\\"/g; s/\([^=]*\)=\(.*\)/"\1":"\2",/' "$CONF_FILE"
-fi
+sed '/^#/d; /^$/d; s/\\/\\\\/g; s/\"/\\"/g; s/\([^=]*\)=\(.*\)/"\1":"\2",/' "$CONF_FILE"
 
 if [ "$CONF_TYPE" == "system" ] ; then
     printf "\"%s\":\"%s\",\n"  "HOSTNAME" "$(cat $YI_HACK_PREFIX/etc/hostname)"

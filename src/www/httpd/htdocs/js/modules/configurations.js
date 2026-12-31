@@ -5,7 +5,6 @@ APP.configurations = (function($) {
     function init() {
         registerEventHandler();
         fetchConfigs();
-        fetchStatus();
     }
 
     function registerEventHandler() {
@@ -26,14 +25,12 @@ APP.configurations = (function($) {
                 loadingStatusElem.fadeOut(500);
 
                 $.each(response, function(key, state) {
-                    if (key == "HOSTNAME" || key == "TIMEZONE" || key == "TIMELAPSE_DT" || key == "TIMELAPSE_VDT" || key == "NTP_SERVER" || key == "HTTPD_PORT" || key == "RTSP_PORT" || key == "USERNAME")
+                    if (key == "HOSTNAME" || key == "TIMEZONE" || key == "NTP_SERVER" || key == "USERNAME")
                         $('input[type="text"][data-key="' + key + '"]').prop('value', state);
-                    else if (key == "RTSP_ALT" || key == "RTSP_STREAM" || key == "RTSP_AUDIO" || key == "RTSP_AUDIO_NR_LEVEL")
+                    else if (key == "RTSP_STREAM")
                         $('select[data-key="' + key + '"]').prop('value', state);
                     else if (key == "PASSWORD" || key == "SSH_PASSWORD")
                         $('input[type="password"][data-key="' + key + '"]').prop('value', state);
-                    else if (key == "CRONTAB")
-                        $('textarea#' + key).prop('value', state);
                     else
                         $('input[type="checkbox"][data-key="' + key + '"]').prop('checked', state === 'yes');
                 });
@@ -66,19 +63,11 @@ APP.configurations = (function($) {
         //        }
 
         configs["TIMEZONE"] = $('input[type="text"][data-key="TIMEZONE"]').prop('value');
-        configs["TIMELAPSE_DT"] = $('input[type="text"][data-key="TIMELAPSE_DT"]').prop('value');
-        configs["TIMELAPSE_VDT"] = $('input[type="text"][data-key="TIMELAPSE_VDT"]').prop('value');
         configs["NTP_SERVER"] = $('input[type="text"][data-key="NTP_SERVER"]').prop('value');
-        configs["HTTPD_PORT"] = $('input[type="text"][data-key="HTTPD_PORT"]').prop('value');
-        configs["RTSP_ALT"] = $('select[data-key="RTSP_ALT"]').prop('value');
         configs["RTSP_STREAM"] = $('select[data-key="RTSP_STREAM"]').prop('value');
-        configs["RTSP_AUDIO"] = $('select[data-key="RTSP_AUDIO"]').prop('value');
-        configs["RTSP_AUDIO_NR_LEVEL"] = $('select[data-key="RTSP_AUDIO_NR_LEVEL"]').prop('value');
-        configs["RTSP_PORT"] = $('input[type="text"][data-key="RTSP_PORT"]').prop('value');
         configs["USERNAME"] = $('input[type="text"][data-key="USERNAME"]').prop('value');
         configs["PASSWORD"] = $('input[type="password"][data-key="PASSWORD"]').prop('value');
         configs["SSH_PASSWORD"] = $('input[type="password"][data-key="SSH_PASSWORD"]').prop('value');
-        configs["CRONTAB"] = $('textarea#CRONTAB').prop('value');
 
         var configData = JSON.stringify(configs);
         var escapedConfigData = configData.replace(/\\/g, "\\")
@@ -94,24 +83,6 @@ APP.configurations = (function($) {
             },
             error: function(response) {
                 saveStatusElem.text("Error while saving");
-                console.log('error', response);
-            }
-        });
-    }
-
-    function fetchStatus() {
-        $.ajax({
-            type: "GET",
-            url: 'cgi-bin/status.json',
-            dataType: "json",
-            success: function(response) {
-                $.each(response, function(key, state) {
-                    if (key == "go2rtc" && state == "no") {
-                        $("#RTSP_ALT option[value='go2rtc']").remove();
-                    }
-                });
-            },
-            error: function(response) {
                 console.log('error', response);
             }
         });

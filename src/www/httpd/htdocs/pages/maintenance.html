@@ -69,17 +69,40 @@
             </tbody>
         </table>
 
-        <h5 class="tiny-margin strong">Online FW upgrade</h5>
+        <h5 class="tiny-margin strong">Watchdog log</h5>
         <hr class="no-margin"/>
 
         <table class="u-full-width padded-table">
             <tbody>
             <tr class="row">
+                <td>Stream restarts, Wi-Fi reconnects and reboots done by the watchdog</td>
                 <td>
-                    <input class="u-full-width" type="text" placeholder="" readonly="" data-key="FW" id="FW"/>
+                    <input class="button-primary" type="button" id="button-wdlog" value="Refresh Log"/>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+        <textarea class="u-full-width" id="wd-log" readonly="" style="height: 300px; font-family: monospace; font-size: 12px; white-space: pre;"></textarea>
+
+        <h5 class="tiny-margin strong">Firmware update</h5>
+        <hr class="no-margin"/>
+
+        <p class="tiny-margin">
+            Choose the UniFi-Lite firmware file for this camera (.tgz) and press Upload &amp; Install.
+            The camera checks the file is for this model, installs it and reboots. Your settings are kept.
+        </p>
+
+        <input class="u-full-width" type="text" placeholder="" readonly="" data-key="FW" id="FW"/>
+
+        <table class="u-full-width padded-table">
+            <tbody>
+            <tr class="row">
+                <td>
+                    <input type="file" id="fw-upload-file" accept=".tgz,application/gzip,application/x-gzip"/>
+                    <div class="stat-bar" style="margin-top: 10px;"><span id="fw-upload-bar"></span></div>
                 </td>
                 <td>
-                    <input class="button-primary" type="button" id="button-upgrade" value="Upgrade Firmware"/>
+                    <input class="button-primary" type="button" id="button-fw-upload" value="Upload &amp; Install"/>
                 </td>
             </tr>
             </tbody>
