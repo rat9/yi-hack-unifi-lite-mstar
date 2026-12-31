@@ -6,7 +6,8 @@ into a plain RTSP/ONVIF camera for UniFi Protect.
 
 **Status: not yet tested on a real camera.** The scripts, web pages, updater
 and motion events were tested with the camera's own programs in an emulator.
-Video, Wi-Fi, flashing and the backup card need a first test on one camera.
+The new video server was tested with recorded test video. Real camera video,
+Wi-Fi, flashing and the backup card need a first test on one camera.
 
 Only for y203c with original base firmware 4.5.0*. This hack is written to
 the camera's flash, not run from the SD card. The wrong image can brick a
@@ -27,8 +28,12 @@ camera.
   Updates are checked for model, size and MD5 before they reach the
   bootloader, and firmware files are moved off the SD root after installing.
 
-Not carried over from the other UniFi-Lite versions yet, because they need the
-MStar cross compiler: the ONVIF server patch and the RTSP pacing/TCP fixes.
+- Video server and grabber: the fixes yi-hack-MStar made after 0.5.8 (a key
+  frame over 256 KB overflowed the grabber's buffer), plus ours: a viewer on a weak
+  link loses whole frames instead of building up delay, and a new viewer
+  never gets old video first.
+- ONVIF server: newer version with crash fixes, plus the UniFi-Lite patch for
+  event subscriptions and Wi-Fi reconnects.
 
 ## Install
 Use a FAT32 card of 32 GB or less.
@@ -53,7 +58,9 @@ from the card afterwards. If the bootloader itself is damaged, recovery needs
 soldering.
 
 ## Build
-As root: `scripts/build_unifi.sh <folder with the official 0.5.8 sys_y203c and home_y203c>`.
-No cross compiler needed.
+1. `scripts/compile_programs.sh <inputs folder>` compiles the video and ONVIF
+   servers. The inputs (compiler and library sources) are listed in
+   `scripts/build-inputs.sha256`.
+2. As root: `scripts/build_unifi.sh <folder with the official 0.5.8 sys_y203c and home_y203c>`.
 
 License and credits: see [README.upstream.md](README.upstream.md) and LICENSE.

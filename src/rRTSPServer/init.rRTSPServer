@@ -1,6 +1,6 @@
 #!/bin/bash
 
-ARCHIVE=live.2023.01.19.tar.gz
+ARCHIVE=live.2026.01.12.tar.gz
 FDKAAC_VER=2.0.1
 ARCHIVE_FDKAAC=v${FDKAAC_VER}.tar.gz
 
@@ -54,6 +54,8 @@ tar zxvf $ARCHIVE
 
 patch -p0 < rRTSPServer.patch
 patch -p0 < friend.patch
+patch -p0 < rtp-tcp-drop-packet.patch
+patch -p0 < tcp-send-failure-recovery.patch
 
 cd live || exit 1
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 roleo.
+ * Copyright (c) 2026 roleo.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -29,12 +29,31 @@
 
 extern int debug;
 
+// Open the fifo O_RDWR | O_NONBLOCK:
+// - open() never blocks, even if the writer isn't running yet
+// - we are a writer too, so read() never returns 0 (EOF) when the writer
+//   closes the fifo: the stream goes on when the writer is restarted
+static FILE* openFifo(UsageEnvironment& env, char const* fileName) {
+    int fd = open(fileName, O_RDWR | O_NONBLOCK);
+    if (fd < 0) {
+        env.setResultMsg("unable to open fifo \"", fileName, "\"");
+        return NULL;
+    }
+    FILE* fid = fdopen(fd, "rb");
+    if (fid == NULL) {
+        close(fd);
+        env.setResultMsg("unable to fdopen fifo \"", fileName, "\"");
+    }
+
+    return fid;
+}
+
 WAVAudioFifoSource*
 WAVAudioFifoSource::createNew(UsageEnvironment& env, char const* fileName,
                               unsigned samplingFrequency, unsigned char numChannels,
                               unsigned char bitsPerSample) {
     do {
-        FILE* fid = OpenInputFile(env, fileName);
+        FILE* fid = openFifo(env, fileName);
         if (fid == NULL) break;
 
         WAVAudioFifoSource* newSource = new WAVAudioFifoSource(env, fid, samplingFrequency, numChannels, bitsPerSample);
@@ -47,7 +66,7 @@ WAVAudioFifoSource::createNew(UsageEnvironment& env, char const* fileName,
         newSource->fFileSize = (unsigned) GetFileSize(fileName, fid);
         newSource->cleanFifo();
 
-        if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - WAVAudioFifoSource created\n", current_timestamp());
+        if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - WAVAudioFifoSource created\n", current_timestamp());
 
         return newSource;
     } while (0);
@@ -80,7 +99,7 @@ unsigned char WAVAudioFifoSource::getAudioFormat() {
 void WAVAudioFifoSource::cleanFifo() {
     int flags;
 
-    if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - cleaning fifo\n", current_timestamp());
+    if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - cleaning fifo\n", current_timestamp());
 
     if (fFid == NULL) return;
 
@@ -93,7 +112,7 @@ void WAVAudioFifoSource::cleanFifo() {
     };
 
     // Clean fifo content
-    unsigned char null[4];
+    unsigned char null[1024];
     while (read(fileno(fFid), null, sizeof(null)) > 0) {}
 
     // Restore old blocking
@@ -101,7 +120,7 @@ void WAVAudioFifoSource::cleanFifo() {
         return;
     }
 
-    if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - fifo cleaned\n", current_timestamp());
+    if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - fifo cleaned\n", current_timestamp());
 }
 
 WAVAudioFifoSource::WAVAudioFifoSource(UsageEnvironment& env, FILE* fid,
@@ -133,7 +152,7 @@ WAVAudioFifoSource::WAVAudioFifoSource(UsageEnvironment& env, FILE* fid,
     // Now that we've finished reading the WAV header, all future reads (of audio samples) from the file will be asynchronous:
     makeSocketNonBlocking(fileno(fFid));
 
-    if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - maxSamplesPerFrame %u, desiredSamplesPerFrame %u, samplesPerFrame %u, fPreferredFrameSize %u\n",
+    if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - maxSamplesPerFrame %u, desiredSamplesPerFrame %u, samplesPerFrame %u, fPreferredFrameSize %u\n",
             current_timestamp(), maxSamplesPerFrame, desiredSamplesPerFrame, samplesPerFrame, fPreferredFrameSize);
 }
 
@@ -153,7 +172,7 @@ void WAVAudioFifoSource::doGetNextFrame() {
 
     fFrameSize = 0; // until it's set later
     if (!fHaveStartedReading) {
-        if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - doGetNextFrame() 1st start\n", current_timestamp());
+        if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - doGetNextFrame() 1st start\n", current_timestamp());
         cleanFifo();
         // Await readable data from the file:
         envir().taskScheduler().turnOnBackgroundReadHandling(fileno(fFid),
@@ -194,22 +213,23 @@ void WAVAudioFifoSource::doReadFromFile() {
         fMaxSize = fPreferredFrameSize;
     }
 
-    if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - doReadFromFile() start - fMaxSize %d\n", current_timestamp(), fMaxSize);
+    if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - doReadFromFile() start - fMaxSize %d\n", current_timestamp(), fMaxSize);
 
     unsigned bytesPerSample = (fNumChannels*fBitsPerSample)/8;
     if (bytesPerSample == 0) bytesPerSample = 1; // because we can't read less than a byte at a time
 
     unsigned bytesToRead = fMaxSize - fMaxSize%bytesPerSample;
 
+    // Non-blocking read: never loop/sleep inside the event loop
     ssize_t numBytesRead = read(fileno(fFid), fTo, bytesToRead);
     if (numBytesRead == 0) {
-        // Writer closed the fifo (EOF): end the stream instead of looping.
+        // EOF: can't happen with O_RDWR, but don't spin if it does
         handleClosure();
         return;
     }
     if (numBytesRead < 0) {
-        // No data available right now (EAGAIN) or a transient error: wait for
-        // the next readable notification rather than spinning on usleep().
+        // No data right now (EAGAIN) or transient error:
+        // wait for the next readable notification
         return;
     }
 
@@ -221,7 +241,7 @@ void WAVAudioFifoSource::doReadFromFile() {
     // If we didn't read an integral number of samples, wait for another read:
     if (fFrameSize%bytesPerSample > 0) return;
 
-    if (debug & 2) fprintf(stderr, "%lld: WAVAudioFifoSource - doReadFromFile() - fFrameSize %d - fMaxSize %d\n", current_timestamp(), fFrameSize, fMaxSize);
+    if (debug & 8) fprintf(stderr, "%lld: WAVAudioFifoSource - doReadFromFile() - fFrameSize %d - fMaxSize %d\n", current_timestamp(), fFrameSize, fMaxSize);
 
     if (0) {
         // Set the 'presentation time' and 'duration' of this frame:

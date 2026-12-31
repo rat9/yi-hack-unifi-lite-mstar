@@ -1,9 +1,9 @@
 #!/bin/bash
 #
 # unifi-lite: build the UniFi-Lite firmware package for the Yi 1080p Home
-# y203c (MStar). Like the y20 build it needs no cross compiler: the programs
-# come from the official yi-hack-MStar release; this repository adds the
-# changed scripts, settings and web interface.
+# y203c (MStar). Most programs come from the official yi-hack-MStar release;
+# this repository adds the changed scripts, settings and web interface, and
+# the video and ONVIF servers made by scripts/compile_programs.sh (run it first).
 #
 # Usage: scripts/build_unifi.sh <official release folder>
 #   <official release folder> holds sys_y203c and home_y203c, unpacked from
@@ -38,6 +38,10 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 for T in mkfs.jffs2 jefferson 7z yui-compressor xmllint; do
     command -v $T >/dev/null || die "$T is not installed"
+done
+PROG=$ROOT/out/programs
+for F in bin/{h264grabber,rRTSPServer,onvif_notify_server,wsd_simple_server} www/onvif/onvif_simple_server; do
+    [ -s "$PROG/$F" ] || die "out/programs/$F is missing: run scripts/compile_programs.sh first"
 done
 REL=$(cd "$REL" && pwd)
 echo "$SYS_SHA  $REL/sys_$MODEL" | sha256sum -c --quiet || die "sys_$MODEL is not the official 0.5.8 file"
@@ -85,14 +89,21 @@ cp "$SRC/etc/system.conf" "$SRC/etc/camera.conf" "$SRC/etc/passwd" "$H/etc/"
 chmod 644 "$H"/etc/*.conf "$H/etc/passwd"
 (cd "$H/etc" && 7z a -bd defaults.7z system.conf camera.conf passwd > /dev/null)
 
-# Web interface (www/onvif and the record link stay from the release)
+# Compiled UniFi-Lite programs: video grabber, video server, ONVIF server
+rm -rf "$H/www/onvif" "$H/etc/onvif_notify_server" "$H/etc/wsd_simple_server"
+cp "$PROG"/bin/* "$H/bin/"
+cp -r "$PROG"/etc/* "$H/etc/"
+cp -a "$PROG/www/onvif" "$H/www/"
+chmod 755 "$H"/bin/{h264grabber,rRTSPServer,onvif_notify_server,wsd_simple_server} "$H/www/onvif/onvif_simple_server"
+
+# Web interface (the record link stays from the release)
 rm -rf "$H"/www/{cgi-bin,css,img,js,pages,index.html,index.html.gz}
 cp -r src/www/_install/www/{cgi-bin,css,img,js,pages,index.html.gz} "$H/www/"
 
 # The release programs pause 500 ms after every message, so their queue fills
 # up and motion start/stop messages are lost (motion stuck on or missed). The
-# source here is fixed too, but there is no cross compiler: change the one
-# constant (two Thumb instructions) in the binary, and stop if it is not found exactly once.
+# source here is fixed too, but these two still come from the release: change the
+# one constant (two Thumb instructions) in the binary, and stop if it is not found exactly once.
 patch_pause() {
     python3 -I - "$1" <<'EOF'
 import sys

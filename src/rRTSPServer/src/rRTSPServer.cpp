@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 roleo.
+ * Copyright (c) 2026 roleo.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -20,6 +20,7 @@
 
 #include "liveMedia.hh"
 #include "BasicUsageEnvironment.hh"
+#include "H26xVideoFifoServerMediaSubsession.hh"
 #include "ADTSAudioFileServerMediaSubsession_BC.hh"
 #include "PCMAudioFileServerMediaSubsession_BC.hh"
 #include "WAVAudioFifoServerMediaSubsession.hh"
@@ -111,6 +112,7 @@ StreamReplicator* startReplicatorStream(const char* inputAudioFileName) {
     ADTSFromWAVAudioFifoSource* adtsSource = ADTSFromWAVAudioFifoSource::createNew(*env, inputAudioFileName);
     if (adtsSource == NULL) {
         fprintf(stderr, "Failed to create Fifo Source \n");
+        return NULL;
     }
 
     // Create and start the replicator that will be given to each subsession
@@ -159,7 +161,7 @@ void print_usage(char *progname)
     fprintf(stderr, "\t-w PASSWORD, --password PASSWORD\n");
     fprintf(stderr, "\t\tset password\n");
     fprintf(stderr, "\t-d DEBUG, --debug DEBUG\n");
-    fprintf(stderr, "\t\t0 none, 1 grabber, 2 rtsp library or 3 both\n");
+    fprintf(stderr, "\t\t0 none, +1 video in, +2 audio in, +4 video out, +8 audio out, +16 backchannel\n");
     fprintf(stderr, "\t-h,      --help\n");
     fprintf(stderr, "\t\tprint this help\n");
 }
@@ -331,7 +333,7 @@ int main(int argc, char** argv)
                 print_usage(argv[0]);
                 exit(EXIT_FAILURE);
             }
-            if ((debug < 0) || (debug > 3)) {
+            if ((debug < 0) || (debug > 31)) {
                 print_usage(argv[0]);
                 exit(EXIT_FAILURE);
             }
@@ -462,7 +464,7 @@ int main(int argc, char** argv)
     }
 
     // Create the RTSP server:
-    RTSPServer* rtspServer = RTSPServer::createNew(*env, port, authDB);
+    rRTSPServer* rtspServer = rRTSPServer::createNew(*env, port, authDB);
     if (rtspServer == NULL) {
         fprintf(stderr, "Failed to create RTSP server: %s\n", env->getResultMsg());
         exit(1);
@@ -475,6 +477,11 @@ int main(int argc, char** argv)
     } else if (audio == 2) {
         // Create and start the replicator that will be given to each subsession
         replicator = startReplicatorStream(inputAudioFileName);
+    }
+    if ((audio != 0) && (replicator == NULL)) {
+        // No usable audio source: go on with video only
+        fprintf(stderr, "Audio source unavailable, disabling audio\n");
+        audio = 0;
     }
 
     char const* descriptionString = "Session streamed by \"rRTSPServer\"";
@@ -497,10 +504,10 @@ int main(int argc, char** argv)
             = ServerMediaSession::createNew(*env, streamName, streamName,
                                         descriptionString);
         if (codec_high == CODEC_H265) {
-            sms_high->addSubsession(H265VideoFileServerMediaSubsession
+            sms_high->addSubsession(H265VideoFifoServerMediaSubsession
                                             ::createNew(*env, inputFileName, reuseFirstSource));
         } else {
-            sms_high->addSubsession(H264VideoFileServerMediaSubsession
+            sms_high->addSubsession(H264VideoFifoServerMediaSubsession
                                             ::createNew(*env, inputFileName, reuseFirstSource));
         }
         if (audio == 1) {
@@ -538,10 +545,10 @@ int main(int argc, char** argv)
         = ServerMediaSession::createNew(*env, streamName, streamName,
                                         descriptionString);
         if (codec_low == CODEC_H265) {
-            sms_low->addSubsession(H265VideoFileServerMediaSubsession
+            sms_low->addSubsession(H265VideoFifoServerMediaSubsession
                                             ::createNew(*env, inputFileName, reuseFirstSource));
         } else {
-            sms_low->addSubsession(H264VideoFileServerMediaSubsession
+            sms_low->addSubsession(H264VideoFifoServerMediaSubsession
                                             ::createNew(*env, inputFileName, reuseFirstSource));
         }
         if (audio == 1) {

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 roleo.
+ * Copyright (c) 2026 roleo.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -23,7 +23,9 @@
 #include "OutputFile.hh"
 #include "uLawAudioFilter.hh"
 #include "aLawAudioFilter.hh"
+#include "rRTSPServer.h"
 
+#include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -31,6 +33,26 @@
 ////////// PCMFileSink //////////
 
 extern int debug;
+
+// Open the output fifo O_WRONLY | O_NONBLOCK:
+// open() never blocks the event loop; if nobody is reading the fifo it
+// fails immediately (ENXIO) instead of hanging until a reader appears
+static FILE* openOutputFifo(UsageEnvironment& env, char const* fileName) {
+    int fd = open(fileName, O_WRONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "%lld: unable to open output fifo %s: %s\n",
+                current_timestamp(), fileName, strerror(errno));
+        env.setResultMsg("unable to open output fifo \"", fileName, "\"");
+        return NULL;
+    }
+    FILE* fid = fdopen(fd, "wb");
+    if (fid == NULL) {
+        close(fd);
+        env.setResultMsg("unable to fdopen output fifo \"", fileName, "\"");
+    }
+
+    return fid;
+}
 
 // ulaw and alaw functions
 static int16_t linear16FromuLaw(unsigned char uLawByte) {
@@ -91,6 +113,8 @@ PCMFileSink::PCMFileSink(UsageEnvironment& env, FILE* fid,
     : FileSink(env, fid, bufferSize, NULL), fDestSampleRate(destSampleRate),
       fSrcLaw(srcLaw), fPacketCounter(0) {
 
+    if (debug & 16) fprintf(stderr, "%lld: PCMFileSink - Starting sink\n", current_timestamp());
+
     fPCMBuffer = new int16_t[bufferSize];
     fLastSample = 0;
     fOutputClosed = False;
@@ -111,12 +135,8 @@ PCMFileSink* PCMFileSink::createNew(UsageEnvironment& env,
 
     do {
         FILE* fid;
-        fid = OpenOutputFile(env, fileName);
+        fid = openOutputFifo(env, fileName);
         if (fid == NULL) break;
-
-        // Make writes to the output fifo non-blocking
-        int fl = fcntl(fileno(fid), F_GETFL, 0);
-        if (fl >= 0) fcntl(fileno(fid), F_SETFL, fl | O_NONBLOCK);
 
         return new PCMFileSink(env, fid, destSampleRate, srcLaw, bufferSize);
     } while (0);
@@ -132,6 +152,8 @@ Boolean PCMFileSink::continuePlaying() {
 void PCMFileSink::addData(unsigned char* data, unsigned dataSize,
                                struct timeval presentationTime) {
     double distance;
+
+    if (debug & 16) fprintf(stderr, "%lld: PCMFileSink - addData\n", current_timestamp());
 
     // fPCMBuffer must be 4x larger than dataSize: 8 KHz -> 16 KHz and 8 bit -> 16 bit
     if (dataSize * 2 * (fDestSampleRate / 8000) > fBufferSize) {
@@ -179,12 +201,14 @@ void PCMFileSink::writeNonBlocking(void const* buf, unsigned nbytes) {
         // Reader gone (EPIPE) or bad fd: mark the output as closed.
         fOutputClosed = True;
     }
-    // Partial writes / EAGAIN: intentionally drop the excess
+    // Partial writes / EAGAIN (fifo full): intentionally drop the excess
 }
 
 void PCMFileSink::afterGettingFrame(unsigned frameSize,
                                          unsigned numTruncatedBytes,
                                          struct timeval presentationTime) {
+
+    if (debug & 16) fprintf(stderr, "%lld: PCMFileSink - afterGettingFrame\n", current_timestamp());
 
     if (numTruncatedBytes > 0) {
         fprintf(stderr, "PCMFileSink::afterGettingFrame(): The input frame data was too large for our buffer size (%d).\n", fBufferSize);

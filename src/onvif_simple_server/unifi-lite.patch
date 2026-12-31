@@ -1,0 +1,205 @@
+--- onvif_simple_server.ori/utils.c
++++ onvif_simple_server/utils.c
+@@ -87,7 +87,9 @@
+     if (sem_memory_lock != SEM_FAILED) {
+         sem_close(sem_memory_lock);
+         sem_memory_lock = SEM_FAILED;
+-        sem_unlink(MEM_LOCK_FILE);
++        // unifi-lite: do NOT sem_unlink() here. Every CGI request calls this; unlinking
++        // made the next process create a brand new semaphore while others still held
++        // the old one, so the subscription memory was no longer protected.
+     }
+     return;
+ }
+@@ -127,6 +129,11 @@
+                On failure,  shm_open()  returns -1.
+     */
+     if (create) {
++        // unifi-lite: the creator (onvif_notify_server) starts from a clean state. A
++        // leftover object from a crashed/killed instance made O_EXCL fail, so events
++        // stopped working until reboot; a leftover semaphore could be stuck at 0.
++        shm_unlink(SHMOBJ_PATH);
++        sem_unlink(MEM_LOCK_FILE);
+         shmfd = shm_open(SHMOBJ_PATH, O_CREAT | O_EXCL | O_RDWR, S_IRWXU | S_IRWXG);
+     } else {
+         shmfd = shm_open(SHMOBJ_PATH, O_RDWR, S_IRWXU | S_IRWXG);
+@@ -205,8 +212,16 @@
+     }
+     clock_gettime(CLOCK_REALTIME, &ts);
+     ts.tv_sec += 5;
+-    if (sem_timedwait(sem_memory_lock, &ts) != 0) {
+-        log_error("Semaphore wait timed out or failed -- semaphore may be stale");
++    while (sem_timedwait(sem_memory_lock, &ts) != 0) {
++        if (errno == EINTR) continue;
++        if (errno == ETIMEDOUT) {
++            // unifi-lite: the lock is held for microseconds; 5 s means its holder died
++            // (e.g. a CGI killed by httpd). Take it over so events keep working; our
++            // sem_memory_post() brings it back to 1.
++            log_error("Semaphore wait timed out -- holder is gone, taking over the lock");
++            return 0;
++        }
++        log_error("Semaphore wait failed");
+         return -1;
+     }
+     return 0;
+--- onvif_simple_server.ori/events_service.c
++++ onvif_simple_server/events_service.c
+@@ -42,6 +42,30 @@
+  * exhaustion by clients supplying an unbounded <Timeout> value. */
+ #define MAX_PULLMESSAGES_TIMEOUT_SEC 60
+ 
++/* unifi-lite: when all subscription slots are taken (an NVR that reconnects after
++ * a network drop usually subscribes again without unsubscribing), free the slot
++ * that expires first instead of refusing the new subscription - otherwise motion
++ * events stop until the stale ones time out (up to 24 h).
++ * Call with the semaphore held. */
++static void make_room_for_subscription(shm_t *se)
++{
++    int i, j, victim = -1;
++
++    for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
++        if (se->subscriptions[i].used == SUB_UNUSED) return;
++        if ((victim < 0) || (se->subscriptions[i].expire < se->subscriptions[victim].expire))
++            victim = i;
++    }
++    if (victim < 0) return;
++    log_info("All subscription slots in use, evicting subscription id=%d", se->subscriptions[victim].id);
++    se->subscriptions[victim].used = SUB_UNUSED;
++    se->subscriptions[victim].expire = 0;
++    for (j = 0; j < MAX_EVENTS; j++) {
++        se->events[j].pull_send_initialized &= ~(1U << victim);
++        se->events[j].pull_notify &= ~(1U << victim);
++    }
++}
++
+ int events_get_service_capabilities()
+ {
+     char ebasesubscription[8], epullpoint[8], emaxpullpoints[4];
+@@ -131,6 +155,7 @@
+         }
+     }
+     subscription_id = (subscription_id == 65535) ? 1 : subscription_id + 1;
++    make_room_for_subscription(subs_evts);
+     for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+         if (subs_evts->subscriptions[i].used == SUB_UNUSED) {
+             subs_evts->subscriptions[i].id = subscription_id;
+@@ -262,13 +287,11 @@
+ 
+     int timeout_sec = interval2sec(timeout);
+     if (timeout_sec > MAX_PULLMESSAGES_TIMEOUT_SEC) {
+-        char max_timeout_s[16], max_limit_s[8];
+-        snprintf(max_timeout_s, sizeof(max_timeout_s), "PT%dS", MAX_PULLMESSAGES_TIMEOUT_SEC);
+-        snprintf(max_limit_s, sizeof(max_limit_s), "%d", MAX_EVENTS);
+-        log_error("PullMessages Timeout %d sec exceeds device maximum %d sec",
+-                  timeout_sec, MAX_PULLMESSAGES_TIMEOUT_SEC);
+-        send_pull_messages_fault(max_timeout_s, max_limit_s);
+-        return -9;
++        // unifi-lite: clamp instead of faulting. A device may always answer a
++        // PullMessages early; a fault makes some NVRs drop the event subscription.
++        log_info("PullMessages Timeout %d sec clamped to %d sec",
++                 timeout_sec, MAX_PULLMESSAGES_TIMEOUT_SEC);
++        timeout_sec = MAX_PULLMESSAGES_TIMEOUT_SEC;
+     }
+     if (limit > MAX_EVENTS)
+         limit = MAX_EVENTS;
+@@ -523,6 +546,7 @@
+         }
+     }
+     subscription_id = (subscription_id == 65535) ? 1 : subscription_id + 1;
++    make_room_for_subscription(subs_evts);
+     for (i = 0; i < MAX_SUBSCRIPTIONS; i++) {
+         if (subs_evts->subscriptions[i].used == SUB_UNUSED) {
+             subs_evts->subscriptions[i].id = subscription_id;
+@@ -878,8 +902,11 @@
+     strncpy(sub_id_s, qs_string, qs_size);
+     sub_id = atoi(sub_id_s);
+     free(sub_id_s);
+-    if ((sub_id <= 0) || (sub_id > MAX_SUBSCRIPTIONS)) {
+-        log_error("sub index out of range for Renew method");
++    // unifi-lite: sub is a subscription ID (1..65535), not a slot index. Comparing it
++    // with MAX_SUBSCRIPTIONS (8) rejected SetSynchronizationPoint for every
++    // subscription after the 8th one created since boot.
++    if ((sub_id <= 0) || (sub_id > 65535)) {
++        log_error("sub id out of range for SetSynchronizationPoint method");
+         send_fault("events_service", "Receiver", "wsrf-rw:ResourceUnknownFault", "wsrf-rw:ResourceUnknownFault", "Resource unknown", "");
+         return -2;
+     }
+--- onvif_simple_server.ori/conf.c
++++ onvif_simple_server/conf.c
+@@ -773,8 +773,16 @@
+         /* Interface explicitly configured: derive address from it */
+         char netmask[16];
+         if (get_ip_address(service_ctx.address, netmask, service_ctx.ifs) < 0) {
+-            log_fatal("Cannot get IP address from interface %s.", service_ctx.ifs);
+-            exit(EXIT_FAILURE);
++            // unifi-lite: during a Wi-Fi reconnect/DHCP renew wlan0 briefly has no
++            // address. Instead of exiting (the NVR gets an empty reply and may mark
++            // the camera offline), use the local address the request came in on.
++            const char *remote = getenv("REMOTE_ADDR");
++            if (!remote || detect_local_address(remote, service_ctx.address,
++                                                sizeof(service_ctx.address)) != 0) {
++                log_fatal("Cannot get IP address from interface %s.", service_ctx.ifs);
++                exit(EXIT_FAILURE);
++            }
++            log_error("No IP on %s, using %s from the request", service_ctx.ifs, service_ctx.address);
+         }
+     } else {
+         /* Auto-detect: derive address from REMOTE_ADDR, then detect interface */
+@@ -1074,8 +1082,16 @@
+         /* Interface explicitly configured: derive address from it */
+         char netmask[16];
+         if (get_ip_address(service_ctx.address, netmask, service_ctx.ifs) < 0) {
+-            log_fatal("Cannot get IP address from interface %s.", service_ctx.ifs);
+-            exit(EXIT_FAILURE);
++            // unifi-lite: during a Wi-Fi reconnect/DHCP renew wlan0 briefly has no
++            // address. Instead of exiting (the NVR gets an empty reply and may mark
++            // the camera offline), use the local address the request came in on.
++            const char *remote = getenv("REMOTE_ADDR");
++            if (!remote || detect_local_address(remote, service_ctx.address,
++                                                sizeof(service_ctx.address)) != 0) {
++                log_fatal("Cannot get IP address from interface %s.", service_ctx.ifs);
++                exit(EXIT_FAILURE);
++            }
++            log_error("No IP on %s, using %s from the request", service_ctx.ifs, service_ctx.address);
+         }
+     } else {
+         /* Auto-detect: derive address from REMOTE_ADDR, then detect interface */
+--- onvif_simple_server.ori/wsd_simple_server.c
++++ onvif_simple_server/wsd_simple_server.c
+@@ -441,7 +441,16 @@
+ 
+     /* ---- IPv4 address detection ---------------------------------------- */
+     if (if_name) {
+-        get_ip_address(address, netmask, if_name);
++        /* unifi-lite: at boot Wi-Fi may not have an address yet. Wait for it
++         * (up to 10 minutes) instead of exiting - nothing restarts this daemon. */
++        int waited;
++        for (waited = 0; waited < 600; waited += 5) {
++            address[0] = '\0';
++            get_ip_address(address, netmask, if_name);
++            if (address[0] != '\0') break;
++            if (waited == 0) log_warn("No IPv4 address on %s yet, waiting...", if_name);
++            sleep(5);
++        }
+         have_v4 = (address[0] != '\0');
+     } else {
+         if (detect_outbound_address(address) == 0) {
+@@ -687,6 +696,18 @@
+                  IN6_IS_ADDR_V4MAPPED(&((struct sockaddr_in6 *)&sender)->sin6_addr));
+         if (is_v4) {
+             if (!have_v4) { log_debug("IPv4 probe received but IPv4 WSD not active; ignoring."); continue; }
++            /* unifi-lite: DHCP may hand out a new address while we run; answer
++             * discovery with the current one, not the one we had at start. */
++            if (if_name) {
++                char cur_addr[16], cur_mask[16];
++                cur_addr[0] = '\0';
++                if ((get_ip_address(cur_addr, cur_mask, if_name) >= 0) && (cur_addr[0] != '\0') &&
++                        (strcmp(cur_addr, address) != 0)) {
++                    log_info("IPv4 address changed from %s to %s", address, cur_addr);
++                    strcpy(address, cur_addr);
++                    snprintf(xaddr, sizeof(xaddr), xaddr_s, address);
++                }
++            }
+             probe_xaddr = xaddr;
+         } else if (xaddr6[0]) {
+             probe_xaddr = xaddr6;

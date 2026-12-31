@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 roleo.
+ * Copyright (c) 2026 roleo.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -21,9 +21,11 @@
 #include "ADTS2PCMFileSink.hh"
 #include "GroupsockHelper.hh"
 #include "OutputFile.hh"
+#include "rRTSPServer.h"
 
 #include "fdk-aac/aacdecoder_lib.h"
 
+#include <cstring>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -31,6 +33,26 @@
 ////////// ADTS2PCMFileSink //////////
 
 extern int debug;
+
+// Open the output fifo O_WRONLY | O_NONBLOCK:
+// open() never blocks the event loop; if nobody is reading the fifo it
+// fails immediately (ENXIO) instead of hanging until a reader appears
+static FILE* openOutputFifo(UsageEnvironment& env, char const* fileName) {
+    int fd = open(fileName, O_WRONLY | O_NONBLOCK);
+    if (fd < 0) {
+        fprintf(stderr, "%lld: unable to open output fifo %s: %s\n",
+                current_timestamp(), fileName, strerror(errno));
+        env.setResultMsg("unable to open output fifo \"", fileName, "\"");
+        return NULL;
+    }
+    FILE* fid = fdopen(fd, "wb");
+    if (fid == NULL) {
+        close(fd);
+        env.setResultMsg("unable to fdopen output fifo \"", fileName, "\"");
+    }
+
+    return fid;
+}
 
 unsigned samplingFrequencyTable[16] = {
     96000, 88200, 64000, 48000,
@@ -44,6 +66,8 @@ ADTS2PCMFileSink::ADTS2PCMFileSink(UsageEnvironment& env, FILE* fid,
                                    unsigned bufferSize)
     : FileSink(env, fid, bufferSize, NULL), fSampleRate(sampleRate),
       fNumChannels(numChannels), fPacketCounter(0), fOutputClosed(False) {
+
+    if (debug & 16) fprintf(stderr, "%lld: ADTS2PCMFileSink - Starting sink\n", current_timestamp());
 
     int i;
     for (i = 0; i < 16; i++) {
@@ -81,21 +105,10 @@ ADTS2PCMFileSink* ADTS2PCMFileSink::createNew(UsageEnvironment& env,
                                               unsigned bufferSize) {
     do {
         FILE* fid;
-        fid = OpenOutputFile(env, fileName);
+        fid = openOutputFifo(env, fileName);
         if (fid == NULL) break;
 
-        // Make writes to the output fifo non-blocking
-        int fl = fcntl(fileno(fid), F_GETFL, 0);
-        if (fl >= 0) fcntl(fileno(fid), F_SETFL, fl | O_NONBLOCK);
-
-        ADTS2PCMFileSink* newSink = new ADTS2PCMFileSink(env, fid, sampleRate, numChannels, bufferSize);
-        if (newSink->fAACHandle == NULL) {
-            // The AAC decoder could not be opened
-            fprintf(stderr, "ADTS2PCMFileSink::createNew(): AAC decoder unavailable\n");
-            Medium::close(newSink);
-            break;
-        }
-        return newSink;
+        return new ADTS2PCMFileSink(env, fid, sampleRate, numChannels, bufferSize);
     } while (0);
 
     return NULL;
@@ -112,6 +125,8 @@ Boolean ADTS2PCMFileSink::continuePlaying() {
 
 void ADTS2PCMFileSink::addData(unsigned char* data, unsigned dataSize,
                                struct timeval presentationTime) {
+    if (debug & 16) fprintf(stderr, "%lld: ADTS2PCMFileSink - addData - size: %u\n", current_timestamp(), dataSize);
+
     // Write to our file:
     if (fOutFid != NULL && data != NULL) {
 
@@ -153,7 +168,7 @@ void ADTS2PCMFileSink::addData(unsigned char* data, unsigned dataSize,
             return;
         }
         CStreamInfo *info = aacDecoder_GetStreamInfo(fAACHandle);
-        if (debug) {
+        if (debug & 16) {
             fprintf(stderr, "Sample Rate: %d\n", info->sampleRate);
             fprintf(stderr, "Frame Size: %d\n", info->frameSize);
             fprintf(stderr, "Num Channels: %d\n", info->numChannels);
@@ -177,17 +192,19 @@ void ADTS2PCMFileSink::writeNonBlocking(void const* buf, unsigned nbytes) {
         // Reader gone (EPIPE) or bad fd: mark the output as closed.
         fOutputClosed = True;
     }
-    // Partial writes / EAGAIN: intentionally drop the excess
+    // Partial writes / EAGAIN (fifo-full): intentionally drop the excess
 }
 
 void ADTS2PCMFileSink::afterGettingFrame(unsigned frameSize,
                                          unsigned numTruncatedBytes,
                                          struct timeval presentationTime) {
 
+    if (debug & 16) fprintf(stderr, "%lld: ADTS2PCMFileSink - afterGettingFrame\n", current_timestamp());
+
     if (numTruncatedBytes > 0) {
-        fprintf(stderr, "ADTS2PCMFileSink::afterGettingFrame(): The input frame data was too large for our buffer size (%d).\n", fBufferSize);
-        fprintf(stderr, "%d bytes of trailing data was dropped! Correct this by increasing the \"bufferSize\" parameter in the \"createNew()\" call to at least %d\n",
-                numTruncatedBytes, fBufferSize + numTruncatedBytes);
+        fprintf(stderr, "%lld: ADTS2PCMFileSink::afterGettingFrame(): The input frame data was too large for our buffer size (%d).\n", current_timestamp(), fBufferSize);
+        fprintf(stderr, "%lld: %d bytes of trailing data was dropped! Correct this by increasing the \"bufferSize\" parameter in the \"createNew()\" call to at least %d\n",
+                current_timestamp(), numTruncatedBytes, fBufferSize + numTruncatedBytes);
     }
     addData(fBuffer, frameSize, presentationTime);
 

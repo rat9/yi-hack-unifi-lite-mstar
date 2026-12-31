@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 roleo.
+ * Copyright (c) 2026 roleo.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@
 #include "MPEG4GenericRTPSource.hh"
 
 extern int debug;
+
 ADTSAudioFileServerMediaSubsession_BC*
 ADTSAudioFileServerMediaSubsession_BC::createNew(UsageEnvironment& env,
                                                  char const* fileName,
@@ -75,7 +76,7 @@ RTPSource* ADTSAudioFileServerMediaSubsession_BC
     return rtpSource;
 }
 
-char const* ADTSAudioFileServerMediaSubsession_BC::getAuxSDPLineForBackChannel(MediaSink* mediaSink, RTPSource* rtpSource)
+char const* ADTSAudioFileServerMediaSubsession_BC::getAuxSDPLine(MediaSink* mediaSink, RTPSource* rtpSource)
 {
     ADTS2PCMFileSink* sink = NULL;
     char pTmpStr[1024] = {0};
@@ -88,7 +89,7 @@ char const* ADTSAudioFileServerMediaSubsession_BC::getAuxSDPLineForBackChannel(M
     }
     fAuxSDPLine = strDup(pTmpStr);
 
-    if (debug) fprintf(stderr, "ADTSAudioFileServerMediaSubsession_BC::getAuxSDPLine() line:%d, pTmpStr=%s\n", __LINE__, pTmpStr);
+    if (debug & 16) fprintf(stderr, "ADTSAudioFileServerMediaSubsession_BC::getAuxSDPLine() line:%d, pTmpStr=%s\n", __LINE__, pTmpStr);
 
     return fAuxSDPLine;
 }

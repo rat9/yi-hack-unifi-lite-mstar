@@ -31,6 +31,7 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <signal.h>
+#include <errno.h>
 
 #define GENERIC 0
 #define H305R 1
@@ -201,7 +202,7 @@ int main(int argc, char **argv)
     unsigned char check1[64], check2[64];
     char filLenFile[1024];
     char timeStampFile[1024];
-    unsigned char buffer[262144];
+    unsigned char *buffer = NULL;
     int len;
     unsigned int time, oldTime = 0;
     int stream_started = 0;
@@ -332,6 +333,20 @@ int main(int argc, char **argv)
 
     if (debug) fprintf(stderr, "vaddr: 0x%08x - paddr: 0x%08x - size: %u\n", ivAddr, ipAddr, size);
 
+    // The frame can be as large as the encoder output buffer (size). The old
+    // fixed 256 KB stack buffer overflowed on large I-frames (> 256 KB),
+    // crashing the grabber and freezing the video stream. Allocate a buffer
+    // that can always hold a full frame.
+    if (((int) size <= 0) || (size > 16 * 1024 * 1024)) {
+        fprintf(stderr, "invalid buffer size %u\n", size);
+        return -2;
+    }
+    buffer = (unsigned char *) malloc(size);
+    if (buffer == NULL) {
+        fprintf(stderr, "unable to allocate frame buffer of %u bytes\n", size);
+        return -2;
+    }
+
     // open /dev/mem and error checking
     fMem = open(memDevice, O_RDONLY); // | O_SYNC);
     if (fMem < 0) {
@@ -378,8 +393,9 @@ int main(int argc, char **argv)
         sigaction(SIGPIPE, &(struct sigaction){sigpipe_handler}, NULL);
 
         if (res == RESOLUTION_LOW) {
-            unlink(FIFO_NAME_LOW);
-            if (mkfifo(FIFO_NAME_LOW, mode) < 0) {
+            // Don't unlink an existing fifo: rRTSPServer keeps it open O_RDWR
+            // and a new fifo would leave it reading from the old one
+            if ((mkfifo(FIFO_NAME_LOW, mode) < 0) && (errno != EEXIST)) {
                 fprintf(stderr, "mkfifo failed for file %s\n", FIFO_NAME_LOW);
                 return -5;
             }
@@ -389,8 +405,9 @@ int main(int argc, char **argv)
                 return -5;
             }
         } else if (res == RESOLUTION_HIGH) {
-            unlink(FIFO_NAME_HIGH);
-            if (mkfifo(FIFO_NAME_HIGH, mode) < 0) {
+            // Don't unlink an existing fifo: rRTSPServer keeps it open O_RDWR
+            // and a new fifo would leave it reading from the old one
+            if ((mkfifo(FIFO_NAME_HIGH, mode) < 0) && (errno != EEXIST)) {
                 fprintf(stderr, "mkfifo failed for file %s\n", FIFO_NAME_HIGH);
                 return -5;
             }
@@ -427,6 +444,8 @@ int main(int argc, char **argv)
             fscanf(fLen, "%d", &len);
             fclose(fLen);
 
+            if (len < 0) len = 0;
+            if (len > (int) size) len = size;
             memcpy(buffer, addr, len);
             oldTime = time;
             if ((memcmp(SPS4, buffer, sizeof(SPS4)) == 0) || (memcmp(VPS5, buffer, sizeof(VPS5)) == 0)) {
@@ -506,6 +525,8 @@ int main(int argc, char **argv)
             fLen = fopen(filLenFile, "r");
             fscanf(fLen, "%d", &len);
             fclose(fLen);
+            if (len < 0) len = 0;
+            if (len > (int) size) len = size;
             if (debug) fprintf(stderr, "time: %u - len: %d\n", time, len);
             if (debug) fprintf(stderr, "milliseconds: %lld\n", current_timestamp());
 
@@ -578,10 +599,8 @@ int main(int argc, char **argv)
     if (fifo == 1) {
         if (res == RESOLUTION_LOW) {
             fclose(fOut);
-            unlink(FIFO_NAME_LOW);
         } else if (res == RESOLUTION_HIGH) {
             fclose(fOut);
-            unlink(FIFO_NAME_HIGH);
         }
     }
 

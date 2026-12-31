@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 roleo.
+ * Copyright (c) 2026 roleo.
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -52,7 +52,7 @@ protected: // redefined virtual functions
     virtual RTPSource* createNewRTPSource(Groupsock* rtpGroupsock,
                                           unsigned char rtpPayloadTypeIfDynamic,
                                           MediaSink* outputSink);
-    virtual char const* getAuxSDPLineForBackChannel(MediaSink* mediaSink, RTPSource* rtpSource);
+    virtual char const* getAuxSDPLine(MediaSink* mediaSink, RTPSource* rtpSource);
 
 private:
     int fSampleRate;
